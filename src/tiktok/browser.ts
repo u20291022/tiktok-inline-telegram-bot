@@ -1,3 +1,5 @@
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { Browser, Page } from "puppeteer";
 import puppeteer from "puppeteer-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
@@ -21,10 +23,28 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 
+const USER_DATA_DIR = "./puppeteer-profile";
+
 /** Random delay (ms) so consecutive requests don't look mechanically regular. */
 export function jitter(minMs = 1000, maxMs = 3000): Promise<void> {
   const ms = minMs + Math.random() * (maxMs - minMs);
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Removes Chrome's session files before a launch.
+ *
+ * Chrome saves every open tab and restores them on the next start. With the
+ * browser recycled after every job this profile had accumulated ~195
+ * "tabs": each launch took ~18s, spawned ~400 processes and turned a ~8s
+ * parse into ~38s.
+ */
+async function prepareProfile(): Promise<void> {
+  const defaultDir = join(USER_DATA_DIR, "Default");
+  await mkdir(defaultDir, { recursive: true });
+  await rm(join(defaultDir, "Sessions"), { recursive: true, force: true });
+  await rm(join(USER_DATA_DIR, "Last Session"), { force: true });
+  await rm(join(USER_DATA_DIR, "Last Tabs"), { force: true });
 }
 
 export class BrowserPool {
@@ -36,47 +56,75 @@ export class BrowserPool {
   private warmedUp = false;
   private jobsSinceLaunch = 0;
   private launchedAt = 0;
+  private launching: Promise<Browser> | null = null;
+  private closing: Promise<void> | null = null;
 
   async getBrowser(): Promise<Browser> {
     if (this.closed) throw new Error("Parser is shut down");
-    if (!this.browser || !this.browser.connected) {
-      this.browser = await puppeteer.launch({
-        headless: true,
-        // Persist cookies/localStorage across restarts so the browser
-        // accumulates session history like a real returning visitor.
-        userDataDir: "./puppeteer-profile",
-        args: [
-          "--no-sandbox",
-          "--disable-setuid-sandbox",
-          "--disable-dev-shm-usage",
-          // Cut Chrome's background process/service footprint -- none of
-          // this touches the request/response path or the page's JS
-          // fingerprint, so it's invisible to TikTok's bot detection.
-          "--disable-gpu",
-          "--disable-extensions",
-          "--disable-default-apps",
-          "--disable-background-networking",
-          "--disable-background-timer-throttling",
-          "--disable-backgrounding-occluded-windows",
-          "--disable-renderer-backgrounding",
-          "--disable-breakpad",
-          "--disable-sync",
-          "--metrics-recording-only",
-          "--mute-audio",
-          "--no-first-run",
-          // TikTok's page pulls in trackers/ad iframes from many origins;
-          // under default site isolation each gets its own OS process, which
-          // is what multiplies "chrome" entries in `ps` per open tab.
-          "--disable-features=site-per-process,IsolateOrigins",
-        ],
-      });
-      this.freePages = [];
-      this.pagesCreated = 0;
-      this.warmedUp = false;
-      this.jobsSinceLaunch = 0;
-      this.launchedAt = Date.now();
+    if (this.browser && this.browser.connected) return this.browser;
+    // Several parses can hit this at once; they must share one launch instead
+    // of racing for the same profile lock.
+    if (this.launching) return this.launching;
+    const launching = this.launchBrowser();
+    this.launching = launching;
+    try {
+      return await launching;
+    } finally {
+      if (this.launching === launching) this.launching = null;
     }
-    return this.browser;
+  }
+
+  private async launchBrowser(): Promise<Browser> {
+    // The previous browser may still be exiting and holding the profile lock;
+    // launching now would fail with "browser is already running for <dir>".
+    if (this.closing) {
+      await this.closing;
+      this.closing = null;
+    }
+
+    await prepareProfile();
+
+    const browser = await puppeteer.launch({
+      headless: true,
+      // Persist cookies/localStorage across restarts so the browser
+      // accumulates session history like a real returning visitor.
+      userDataDir: USER_DATA_DIR,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        // Cut Chrome's background process/service footprint -- none of
+        // this touches the request/response path or the page's JS
+        // fingerprint, so it's invisible to TikTok's bot detection.
+        "--disable-gpu",
+        "--disable-extensions",
+        "--disable-default-apps",
+        "--disable-background-networking",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--disable-breakpad",
+        "--disable-sync",
+        "--disable-session-crashed-bubble",
+        // Keep the on-disk HTTP cache bounded; it had grown to ~180MB in the
+        // persisted profile without helping playback latencies.
+        "--disk-cache-size=104857600",
+        "--metrics-recording-only",
+        "--mute-audio",
+        "--no-first-run",
+        // TikTok's page pulls in trackers/ad iframes from many origins;
+        // under default site isolation each gets its own OS process, which
+        // is what multiplies "chrome" entries in `ps` per open tab.
+        "--disable-features=site-per-process,IsolateOrigins",
+      ],
+    });
+    this.browser = browser;
+    this.freePages = [];
+    this.pagesCreated = 0;
+    this.warmedUp = false;
+    this.jobsSinceLaunch = 0;
+    this.launchedAt = Date.now();
+    return browser;
   }
 
   async acquirePage(): Promise<Page> {
@@ -132,7 +180,9 @@ export class BrowserPool {
     this.freePages = [];
     this.pagesCreated = 0;
     this.warmedUp = false;
-    void browser.close().catch(() => {});
+    // Track the shutdown so the next getBrowser() waits for the profile lock
+    // to be released before launching.
+    this.closing = browser.close().catch(() => {});
   }
 
   /**
@@ -153,6 +203,8 @@ export class BrowserPool {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.closing) await this.closing.catch(() => {});
+    this.closing = null;
     if (this.browser) {
       await this.browser.close().catch(() => {});
       this.browser = null;

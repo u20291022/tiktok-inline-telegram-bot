@@ -227,6 +227,13 @@ export async function composePhotoPostVideo(
         "-movflags",
         "+faststart",
         "-shortest",
+        // The concat demuxer feeds MJPEG at 25 fps, so a 20s slideshow
+        // encoded ~500 duplicate frames and kept libx264 busy for ~9s for
+        // what is essentially three still images. One output frame per
+        // second preserves every slide duration and cuts the encode to
+        // well under a second.
+        "-r",
+        "1",
         // The concat demuxer's per-image "duration" lines already bound the
         // video to a finite length, so -shortest against the now-looped
         // audio is safe here in principle -- but -t is added defensively
