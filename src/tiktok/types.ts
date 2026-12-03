@@ -1,5 +1,7 @@
 export class VideoUnavailableError extends Error {}
 
+export class VideoTooLargeError extends Error {}
+
 export interface ParsedVideo {
   id: string;
   author: string;

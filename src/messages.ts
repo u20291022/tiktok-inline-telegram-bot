@@ -35,6 +35,7 @@ export const messages: Record<
     openInTikTok: string;
     retry: string;
     errorUnavailable: string;
+    errorTooLarge: string;
     errorParse: string;
     errorNeedStart: (botUsername: string) => string;
   }
@@ -57,6 +58,7 @@ export const messages: Record<
     openInTikTok: "Open in TikTok",
     retry: "🔄 Retry",
     errorUnavailable: `${emoji(EMOJI.error, "❌")} Couldn't get this video. It may be private, deleted or region-locked.`,
+    errorTooLarge: `${emoji(EMOJI.error, "❌")} This video is too large for Telegram (the bot can upload at most 50 MB).`,
     errorParse: `${emoji(EMOJI.error, "❌")} Failed to download this video. Please try again in a minute.`,
     errorNeedStart: (botUsername) =>
       `${emoji(EMOJI.error, "❌")} I need you to start me first so I can process videos.\nOpen @${botUsername}, press Start, then send the link again.`,
@@ -79,6 +81,7 @@ export const messages: Record<
     openInTikTok: "Открыть в TikTok",
     retry: "🔄 Повторить",
     errorUnavailable: `${emoji(EMOJI.error, "❌")} Не удалось получить это видео. Возможно, оно приватное, удалено или недоступно в регионе.`,
+    errorTooLarge: `${emoji(EMOJI.error, "❌")} Это видео слишком большое для Telegram (бот может загрузить не больше 50 МБ).`,
     errorParse: `${emoji(EMOJI.error, "❌")} Не удалось скачать это видео. Попробуйте ещё раз через минуту.`,
     errorNeedStart: (botUsername) =>
       `${emoji(EMOJI.error, "❌")} Сначала запустите бота, чтобы я мог обработать видео.\nОткройте @${botUsername}, нажмите Start и отправьте ссылку ещё раз.`,

@@ -1,8 +1,16 @@
 import { Input, Telegram, TelegramError } from "telegraf";
 import type { User } from "telegraf/types";
 import { messages, pickLang } from "../messages";
-import { TikTokParser, VideoUnavailableError } from "../tiktok";
+import {
+  TikTokParser,
+  VideoTooLargeError,
+  VideoUnavailableError,
+} from "../tiktok";
 import { buildCacheEntry, cache, retryContext, videoCaption } from "./cache";
+
+// Telegram's Bot API caps bot uploads at 50 MB; larger buffers always fail
+// with an opaque 400, so they get their own message instead.
+const MAX_TELEGRAM_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 export async function deliverVideo(
   telegram: Telegram,
@@ -21,6 +29,11 @@ export async function deliverVideo(
 
     if (!entry) {
       const video = await parser.parse(url);
+      if (video.buffer.length > MAX_TELEGRAM_UPLOAD_BYTES) {
+        throw new VideoTooLargeError(
+          `video is ${video.buffer.length} bytes, over Telegram's 50 MB upload limit`,
+        );
+      }
       // the same video may already be cached under another link form
       entry = cache.get(video.id);
 
@@ -85,6 +98,8 @@ export async function deliverVideo(
     let text = m.errorParse;
     if (err instanceof VideoUnavailableError) {
       text = m.errorUnavailable;
+    } else if (err instanceof VideoTooLargeError) {
+      text = m.errorTooLarge;
     } else if (err instanceof TelegramError && err.code === 403) {
       // bot can't message the user (never started / blocked)
       text = m.errorNeedStart(botUsername);

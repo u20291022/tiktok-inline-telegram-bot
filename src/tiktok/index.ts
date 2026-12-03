@@ -3,7 +3,7 @@ import { ParsedVideo, RESULT_TTL_MS } from "./types";
 import { doParse } from "./video";
 
 export { extractTikTokUrl } from "./urls";
-export { ParsedVideo, VideoUnavailableError } from "./types";
+export { ParsedVideo, VideoTooLargeError, VideoUnavailableError } from "./types";
 
 export class TikTokParser {
   private pool = new BrowserPool();
